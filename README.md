@@ -14,7 +14,7 @@ A two-line status line for [Claude Code](https://docs.claude.com/en/docs/claude-
 - The time in brackets is how long until the limit resets.
 - Limit colors: blue is fine, yellow is 75 %+ or more than 10 points ahead of pace, red is 90 %+.
 - Context colors: green below 70 %, yellow from 70 %, red from 85 %.
-- The bars stretch to fill the terminal width (5 to 20 cells each). If the width can't be detected, they are 10 cells. After a window resize the bars adjust on the next status line refresh.
+- The bars stretch to fill the terminal width (5 to 20 cells each). If the width can't be detected, they are 10 cells. On Windows the width is read only from the `COLUMNS` environment variable, so the bars are usually 10 cells there. After a window resize the bars adjust on the next status line refresh.
 
 ## Install
 
@@ -65,3 +65,5 @@ On Windows PowerShell:
 ```powershell
 $env:GOPROXY='direct'; go install github.com/mpodaniev/claude-statusline@latest
 ```
+
+No restart needed: Claude Code runs the binary on every status line refresh, so the new version shows up after your next message or within `refreshInterval` seconds.
