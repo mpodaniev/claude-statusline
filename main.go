@@ -13,8 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // ---- Input from Claude Code ----
@@ -71,7 +74,10 @@ func paint(color, s string) string { return color + s + reset }
 // ---- Appearance ----
 
 const (
-	barWidth     = 10
+	barWidth     = 10 // used when the terminal width is unknown
+	barMin       = 5
+	barMax       = 20
+	edgeMargin   = 4 // room for the padding Claude Code adds around the status line
 	gap          = "   "
 	gapShort     = "  "
 	contextWarn  = 70
@@ -91,19 +97,60 @@ func main() {
 		dir = in.Workspace.CurrentDir
 	}
 
-	var second []string
-	for _, part := range []string{usageLine(in), contextLine(in)} {
-		if part != "" {
-			second = append(second, part)
-		}
-	}
-
 	lines := []string{headerLine(in, dir)}
-	if len(second) > 0 {
-		lines = append(lines, strings.Join(second, gapShort))
+	if second := secondLine(in, barSize(in)); second != "" {
+		lines = append(lines, second)
 	}
 	fmt.Print(strings.Join(lines, "\n"))
 }
+
+func secondLine(in input, w int) string {
+	var parts []string
+	for _, part := range []string{usageLine(in, w), contextLine(in, w)} {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return strings.Join(parts, gapShort)
+}
+
+// barSize splits the free width of the second line evenly between its bars.
+func barSize(in input) int {
+	cols := termWidth()
+	if cols <= 0 {
+		return barWidth
+	}
+	bars, reserve := 0, 0
+	if rl := in.RateLimits; rl != nil {
+		for _, l := range []*limit{rl.FiveHour, rl.SevenDay} {
+			if l != nil && l.UsedPercentage != nil {
+				bars++
+				// Reserve the longest reset time, so bars do not jump as it ticks down.
+				reserve += len(" (6d23h)") - visibleLen(resetPart(l))
+			}
+		}
+	}
+	if cw := in.ContextWindow; cw != nil && cw.UsedPercentage != nil {
+		bars++
+	}
+	if bars == 0 {
+		return barWidth
+	}
+	free := cols - edgeMargin - visibleLen(secondLine(in, 0)) - reserve
+	return max(barMin, min(barMax, free/bars))
+}
+
+func termWidth() int {
+	if n := ttyWidth(); n > 0 {
+		return n
+	}
+	n, _ := strconv.Atoi(os.Getenv("COLUMNS"))
+	return n
+}
+
+var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+func visibleLen(s string) int { return utf8.RuneCountInString(ansi.ReplaceAllString(s, "")) }
 
 // [Opus 5.5 ◔ medium] │ project git:(branch ±3 ↑1 ↓2)   cost $2.81   cache 42m
 func headerLine(in input, dir string) string {
@@ -176,7 +223,7 @@ func gitPart(dir string) string {
 }
 
 // ctx █░░░░░ 8%
-func contextLine(in input) string {
+func contextLine(in input, w int) string {
 	cw := in.ContextWindow
 	if cw == nil || cw.UsedPercentage == nil {
 		return ""
@@ -189,30 +236,27 @@ func contextLine(in input) string {
 	case p >= contextWarn:
 		color = yellow
 	}
-	return paint(dim, "ctx ") + bar(p, color) + " " + paint(color, pct(p))
+	return paint(dim, "ctx ") + bar(p, w, color) + " " + paint(color, pct(p))
 }
 
 // 5h ██░│░░ 36% (1h33m)  7d │░░░░░ 5% (6d1h)
-func usageLine(in input) string {
+func usageLine(in input, w int) string {
 	if in.RateLimits == nil {
 		return ""
 	}
 	var parts []string
 	if l := in.RateLimits.FiveHour; l != nil && l.UsedPercentage != nil {
-		parts = append(parts, paint(dim, "5h ")+limitPart(l, 5*time.Hour))
+		parts = append(parts, paint(dim, "5h ")+limitPart(l, 5*time.Hour, w))
 	}
 	if l := in.RateLimits.SevenDay; l != nil && l.UsedPercentage != nil {
-		parts = append(parts, paint(dim, "7d ")+limitPart(l, 7*24*time.Hour))
+		parts = append(parts, paint(dim, "7d ")+limitPart(l, 7*24*time.Hour, w))
 	}
 	return strings.Join(parts, gapShort)
 }
 
-func limitPart(l *limit, window time.Duration) string {
+func limitPart(l *limit, window time.Duration, w int) string {
 	p := *l.UsedPercentage
-	var left time.Duration
-	if l.ResetsAt != nil {
-		left = time.Until(time.Unix(int64(*l.ResetsAt), 0))
-	}
+	left := untilReset(l)
 	plan := planPercent(left, window)
 
 	color := blue
@@ -223,11 +267,22 @@ func limitPart(l *limit, window time.Duration) string {
 		color = yellow
 	}
 
-	s := barWithPlan(p, plan, color) + " " + paint(color, pct(p))
-	if left > 0 {
-		s += " (" + duration(left) + ")"
+	return barWithPlan(p, plan, w, color) + " " + paint(color, pct(p)) + resetPart(l)
+}
+
+func untilReset(l *limit) time.Duration {
+	if l.ResetsAt == nil {
+		return 0
 	}
-	return s
+	return time.Until(time.Unix(int64(*l.ResetsAt), 0))
+}
+
+// " (1h33m)", or "" if the reset time is unknown.
+func resetPart(l *limit) string {
+	if left := untilReset(l); left > 0 {
+		return " (" + duration(left) + ")"
+	}
+	return ""
 }
 
 // Percent of the limit that would be used by now at an even pace:
@@ -264,27 +319,27 @@ func cachePart(in input) string {
 
 var partialBlocks = []string{"▏", "▎", "▍", "▌", "▋", "▊", "▉"}
 
-func bar(p float64, color string) string { return barWithPlan(p, -1, color) }
+func bar(p float64, w int, color string) string { return barWithPlan(p, -1, w, color) }
 
 // Bar with a │ mark where the percent would be at an even pace (plan < 0: no mark).
 // ██│░░░░░░░: within the pace, ████│█░░░░: ahead of the pace.
 // The last cell is filled partially (in 1/8 steps), so even 1% is visible.
-func barWithPlan(p, plan float64, color string) string {
-	eighths := int(math.Round(clamp(p) / 100 * barWidth * 8))
+func barWithPlan(p, plan float64, w int, color string) string {
+	eighths := int(math.Round(clamp(p) / 100 * float64(w) * 8))
 	if p > 0 && eighths == 0 {
 		eighths = 1
 	}
 	full, part := eighths/8, eighths%8
 	mark := -1
 	if plan >= 0 {
-		mark = min(int(math.Round(clamp(plan)/100*barWidth)), barWidth-1)
+		mark = min(int(math.Round(clamp(plan)/100*float64(w))), w-1)
 	}
 	if mark == 0 {
 		mark = -1 // at the start of the window the mark would hide the first percents
 	}
 
 	var b strings.Builder
-	for i := 0; i < barWidth; i++ {
+	for i := 0; i < w; i++ {
 		switch {
 		case i == mark:
 			b.WriteString(paint(bold, "│"))

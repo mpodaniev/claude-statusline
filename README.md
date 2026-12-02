@@ -14,6 +14,7 @@ A two-line status line for [Claude Code](https://docs.claude.com/en/docs/claude-
 - The time in brackets is how long until the limit resets.
 - Limit colors: blue is fine, yellow is 75 %+ or more than 10 points ahead of pace, red is 90 %+.
 - Context colors: green below 70 %, yellow from 70 %, red from 85 %.
+- The bars stretch to fill the terminal width (5 to 20 cells each). If the width can't be detected, they are 10 cells. After a window resize the bars adjust on the next status line refresh.
 
 ## Install
 
