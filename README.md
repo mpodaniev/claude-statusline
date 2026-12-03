@@ -58,7 +58,7 @@ Restart Claude Code.
 GOPROXY=direct go install github.com/mpodaniev/claude-statusline@latest
 ```
 
-`GOPROXY=direct` fetches the latest commit from GitHub right away; without it the Go proxy may serve an older version for a while.
+`@latest` resolves to the newest release tag (e.g. `v1.1.0`), not the latest commit on `main`. `GOPROXY=direct` reads the tags from GitHub right away; without it the Go proxy may serve an older version for a while.
 
 On Windows PowerShell:
 
